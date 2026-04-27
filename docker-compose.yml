@@ -1,0 +1,147 @@
+services:
+
+  # ── RabbitMQ (Message Broker) ────────────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"       # AMQP
+      - "15672:15672"     # Management UI -> http://localhost:15672 (guest/guest)
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── vitals-ingestion-service ────────────────────────────────────────────────
+  vitals-ingestion-service:
+    build:
+      context: ./vitals-ingestion-service
+      dockerfile: Dockerfile
+    container_name: vitals-ingestion-service
+    ports:
+      - "8084:8084"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+  # ── rules-engine-service ────────────────────────────────────────────────────
+  rules-engine-service:
+    build:
+      context: ./rules-engine-service
+      dockerfile: Dockerfile
+    container_name: rules-engine-service
+    ports:
+      - "8082:8082"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+  # ── alert-service ────────────────────────────────────────────────────────────
+  alert-service:
+    build:
+      context: ./alert-service
+      dockerfile: Dockerfile
+    container_name: alert-service
+    ports:
+      - "8083:8083"
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      # ── Configurer votre serveur SMTP ici ──────────────────────────────────
+      MAIL_HOST: smtp.gmail.com
+      MAIL_PORT: 587
+      MAIL_USERNAME: your-mail
+      MAIL_PASSWORD: your-code
+      MAIL_FROM: alertes@clinique-chronique.fr
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+   # ---------- BASES DE DONNEES ----------
+  postgres-patient:
+    image: postgres:16
+    container_name: postgres-patient
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: patient_profile_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - patient_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d patient_profile_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-reporting:
+    image: postgres:16
+    container_name: postgres-reporting
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: reporting_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5434:5432"
+    volumes:
+      - reporting_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d reporting_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---------- MICROSERVICES ----------
+  patient-profile-service:
+    build:
+      context: ./patient-profile-service
+      dockerfile: Dockerfile
+    container_name: patient-profile-service
+    restart: unless-stopped
+    depends_on:
+      postgres-patient:
+        condition: service_healthy
+    environment:
+      DATASOURCE_URL: jdbc:postgresql://postgres-patient:5432/patient_profile_db
+      DATASOURCE_USERNAME: postgres
+      DATASOURCE_PASSWORD: postgres
+      SPRING_PROFILES_ACTIVE: default
+    ports:
+      - "8081:8081"
+
+  reporting-service:
+    build:
+      context: ./reporting-service
+      dockerfile: Dockerfile
+    container_name: reporting-service
+    restart: unless-stopped
+    depends_on:
+      postgres-reporting:
+        condition: service_healthy
+      patient-profile-service:
+        condition: service_started
+    environment:
+      DATASOURCE_URL: jdbc:postgresql://postgres-reporting:5432/reporting_db
+      DATASOURCE_USERNAME: postgres
+      DATASOURCE_PASSWORD: postgres
+      PATIENT_PROFILE_URL: http://patient-profile-service:8081
+      SPRING_PROFILES_ACTIVE: default
+    ports:
+      - "8085:8085"
+
+volumes:
+  patient_pg_data:
+  reporting_pg_data:
